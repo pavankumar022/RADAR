@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.config import settings
+from backend.services.telegram_notifier import notifier, send_test
 from backend import database as db
 from backend.state import app_state
 from backend.routers import alerts, logs, playbook, settings as settings_router, replay, status, live
@@ -49,6 +50,7 @@ app.include_router(settings_router.router)
 app.include_router(replay.router)
 app.include_router(status.router)
 app.include_router(live.router)
+app.post("/api/notify/test")(send_test)
 
 # Direct root endpoint alias for custom ingestion scripts
 from backend.routers.live import ingest_live_alert
@@ -79,6 +81,7 @@ async def on_startup():
         app_state.input_mode = "synthetic"
         app_state.monitoring_active = True
 
+    notifier.start()
     # Start synthetic event generator
     app_state.feed_state = "LOADING_SYNTHETIC"
     app_state.generator_task = asyncio.create_task(start_event_generator())
@@ -96,6 +99,7 @@ async def on_startup():
 
 @app.on_event("shutdown")
 async def on_shutdown():
+    await notifier.stop()
     log.info("RADAR backend shutting down...")
     if app_state.generator_task and not app_state.generator_task.done():
         app_state.generator_task.cancel()

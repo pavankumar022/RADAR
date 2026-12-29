@@ -42,7 +42,7 @@
 - **Raycaster Inspection**: Interactive hover/click inspection tooltips displaying attacker IP, city, country, event type, and MITRE Technique IDs.
 
 ### 🛡️ 2. Automated Live Packet Capture Engine
-- **Always-On Live Sniffer**: Automatically captures raw TCP SYN probes, Nmap port scans, SSH/RDP brute force attempts, and web exploit payloads on critical ports (`22`, `80`, `443`, `3389`, `445`, `8080`).
+- **Live capture**: Monitors inbound IPv4 TCP SYNs with tcpdump, or accepts connections on available fallback ports. See the Telegram section for limits.
 - **Zero Configuration**: Starts seamlessly alongside the FastAPI backend process with zero manual steps required.
 - **Real-Time Classification**: Automatically tags live events with **`⚡ LIVE CAPTURE`** badges across WebSocket alert streams.
 
@@ -225,6 +225,11 @@ Triggers **`SSH_BRUTE_FORCE (T1110)`** critical alerts and generates an Incident
 
 ## 📝 Changelog
 
+### v1.2.0 — Enriched Telegram Alerts & Telemetry
+- **Rich plain-text Telegram alerts** — Upgraded `backend/services/telegram_notifier.py` to include alert severity badge, event type, source feed, MITRE ATT&CK technique name & tactic ID (loaded from `backend/data/mitre_techniques.json` plus `T1021.001`, `T1210`, and `T1499.003`), source/target IP & port with service names, protocol & layer, geolocation (clearly marking RFC1918/loopback IPs as private instead of showing random map fallback coordinates), sliding-window telemetry (matched threshold, window hit count, distinct ports seen, window span, cooldown, UTC & local timestamps), extra payload fields with sensitive keys automatically redacted (`[redacted]`), attack-specific recommended action, playbook status, and a direct link to `/incidents/<alert_id>`.
+- **Socket listener telemetry** — `backend/live_capture.py` fallback listener now attaches `protocol` (`TCP`), `layer` (`network`), `capture_mode` (`socket_listener`), and `burst_5s_hits` to captured events.
+- **Safety preserved** — Messages remain plain-text (no `parse_mode`), link previews disabled, and capped at 3,900 characters (leaving headroom for `Held back: N` within Telegram's 4,096-character limit).
+
 ### v1.1.0 — Bug Fixes & Stability
 - **Fix: Generate Report no longer resets on new events** — The `Incidents` page `useEffect` previously depended on `state.alerts`, causing it to re-run (and call `setReport(null)`) every time a new WebSocket event arrived. Fixed by tracking initialised alert IDs via a `useRef` so the effect only fires on actual URL navigation, not on incoming events. A second lightweight effect keeps the selected alert data fresh without touching report or playbook state.
 
@@ -233,3 +238,149 @@ Triggers **`SSH_BRUTE_FORCE (T1110)`** critical alerts and generates an Incident
 ## 🛡️ License
 
 This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+
+## Telegram alerts on Windows
+
+RADAR uses the free Telegram Bot API directly. Rotate any exposed bot token in
+BotFather with `/revoke`. Keep the replacement only in your local `.env`.
+Anyone with bot access may see event details. Review what your sources put in
+descriptions before enabling delivery. Keep the API private, including its test route.
+
+Run PowerShell in the extracted `RADAR-main\radar` folder with Python 3.12 installed.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+Set TELEGRAM_BOT_TOKEN in the editor and save. Send /start privately to your
+bot. Run the following commands. If several private IDs appear, confirm your
+own before enabling delivery. getUpdates requires no active webhook or competing poller.
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.telegram_setup
+notepad .env
+```
+
+Set TELEGRAM_CHAT_ID to your numeric ID and save. Missing or blank credentials
+disable automatic messages. Restart after changing environment variables.
+Check ports before starting RADAR. The check briefly listens and releases each port.
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.live_capture --check-ports
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8080
+```
+
+In a second PowerShell window in the same folder, test delivery and start the
+dashboard with Node.js and npm installed.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/notify/test
+Set-Location frontend
+npm.cmd ci
+npm.cmd run dev
+```
+
+Open http://localhost:5173 and enable Deploy Shield. The explicit test sends a
+fixed message even when monitoring is off. It waits up to 30 seconds for
+confirmation. A timeout can mean delivery is still pending.
+
+### What triggers automatic notifications
+
+The detector uses receipt time per source IP. For SSH_ATTEMPT, RDP_ATTEMPT,
+SMB_EXPLOIT_PROBE, HTTP_TRAFFIC, PORT_SCAN and LIVE_NETWORK_PROBE with a
+destination port, severity alone never triggers a message.
+
+### Alert Format & Telemetry
+
+Each automatic Telegram alert is sent as plain text (`parse_mode` omitted,
+link previews disabled, capped at 3,900 chars) and includes:
+
+- **Alert Summary**: Attack type, severity badge (`🔴 CRITICAL`, `🟠 WARNING`, `🔵 INFO`), event type, and source feed.
+- **MITRE ATT&CK**: Full technique name & tactic ID from `backend/data/mitre_techniques.json` (plus built-in `T1021.001`, `T1210`, `T1499.003`), showing both the correlated attack technique and the raw event technique when they differ.
+- **Network**: Source IP/port, target IP/port with service label (`SSH`, `HTTP`, `HTTPS`, `SMB`, `RDP`, etc.), protocol, and layer.
+- **Geolocation**: City, country, and `(lat, lon)` for public IPs, or `Private / Local Network (RFC1918 / loopback)` for private/local IPs (skipping the random map fallback node).
+- **Detection Window**: Matched threshold (`X/Y`), sliding-window hit count for the source IP, distinct ports seen (with service labels), window span (`elapsed / window`), cooldown, UTC timestamp, and local timestamp.
+- **Payload Details**: Extra fields from `raw_payload` (e.g., `capture_mode`, `burst_5s_hits`, HTTP method/endpoint/status, `raw_line`). Keys containing `password`, `passwd`, `pwd`, `secret`, `token`, `api_key`, `apikey`, `authorization`, or `cookie` are redacted as `[redacted]`.
+- **Response & Tracking**: `Evidence` description, `Alert ID`, `Playbook Generated` status, attack-specific `Recommended Action`, and a direct `Inspect` link to `<FRONTEND_ORIGIN>/incidents/<alert_id>`.
+
+Example output:
+
+```text
+🚨 RADAR SECURITY ALERT
+Attack: Brute force
+Severity: 🔴 CRITICAL
+Event Type: RDP_ATTEMPT
+Source Feed: live_capture
+
+[MITRE ATT&CK]
+MITRE: T1110 — Brute Force [Credential Access (TA0006)]
+Event Technique: T1021.001 — Remote Services: Remote Desktop Protocol [Lateral Movement (TA0008)]
+Tactic: Lateral Movement
+
+[Network]
+Source IP: 192.168.137.20:62100
+Target IP: 192.168.137.20:3389 (RDP)
+Protocol: TCP | Layer: network
+
+[Geolocation]
+Location: Private / Local Network (RFC1918 / loopback)
+
+[Detection Window]
+Matched Threshold: 5/5 connections
+Window Hits (source): 5
+Distinct Ports (1): 3389(RDP)
+Window Span: 1.6s / 60s
+Cooldown: 300s
+Time: 2026-12-29T06:58:48.773792+00:00
+Local Time: 2026-12-29 12:28:48 India Standard Time
+
+[Payload Details]
+capture_mode: socket_listener
+burst_5s_hits: 5
+attempted_password: [redacted]
+
+[Response & Tracking]
+Evidence: At least 5 connections to 3389 — Live inbound network probe on port 3389 from 192.168.137.20:62100
+Alert ID: live-1798527528775866100
+Playbook Generated: No
+Recommended Action: Block or rate-limit source IP at firewall, enforce MFA/key auth, and check auth logs for successful logins.
+Inspect: http://localhost:5173/incidents/live-1798527528775866100
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| TELEGRAM_WINDOW_SECONDS | 60 | Sliding window |
+| TELEGRAM_SCAN_PORTS | 4 | Distinct destination ports |
+| TELEGRAM_BRUTE_CONNECTIONS | 5 | Connections to the same port, 22, 3389 or 445 |
+| TELEGRAM_WEB_CONNECTIONS | 100 | Connections across 80, 443 and 8080 combined |
+| TELEGRAM_MIN_SEVERITY | critical | Other events or missing ports, one of info, warning, critical |
+| TELEGRAM_COOLDOWN_SECONDS | 300 | Minimum interval per source and attack type |
+| TELEGRAM_PER_MINUTE | 10 | Rolling message budget including manual tests |
+
+These are indicators. A TCP connection does not prove a failed login.
+Automatic messages require monitoring and exclude ip_whitelist sources,
+synthetic and replay broadcasts, and archive-only uploads. Upload grouping
+can reduce observed counts. The worker retries network failures, 5xx and
+429 once, honoring retry_after. Excess messages are dropped and reported
+on the next successful message. In-memory state resets on restart. Use one
+backend worker. The queue holds 256 messages and the detector tracks the
+16,384 most recently active connection sources.
+
+### Capture limits
+
+Linux uses tcpdump on any interface with inbound direction and SYN set,
+ACK clear, on any port. The parser handles IPv4 and skips loopback.
+Retransmitted SYNs may count again. Missing tcpdump or a nonzero exit
+starts the fallback. The fallback opens TCP listeners on the selected local
+IPv4 address (all IPv4 addresses if route detection fails) and accepts then
+closes connections. It sees only completed connections reaching those
+listeners. Windows firewall rules, reserved ports or existing services can
+prevent coverage. SMB often owns 445 and Remote Desktop can own 3389.
+Binding the backend to all interfaces consumes 8080. Check backend console
+output for actual availability at startup. Do not stop existing services to
+free ports. With fewer than four available ports the default scan threshold
+cannot be reached through fallback alone.

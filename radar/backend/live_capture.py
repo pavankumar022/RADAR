@@ -1,6 +1,6 @@
 """
 RADAR — Live Network Packet Capture Engine (tcpdump / Raw Socket / Probe Listener)
-Captures real network traffic on ports 22, 80, 443, 3389, 8080, 445, etc.
+Capture inbound TCP SYNs or accept connections on available fallback ports.
 Parses packets, runs detection, and posts normalized live alerts to RADAR.
 """
 import subprocess
@@ -10,13 +10,14 @@ import sys
 import os
 import signal
 import socket
+import select
 import time
 import urllib.request
 from datetime import datetime, timezone
 
 KAFKA_BOOTSTRAP = os.getenv('KAFKA_BOOTSTRAP', 'localhost:9092')
 RADAR_INGEST_URL = os.getenv('RADAR_INGEST_URL', 'http://127.0.0.1:8080/api/live/ingest')
-PORTS_FILTER = 'port 22 or port 80 or port 443 or port 3389 or port 8080 or port 445'
+PORTS_FILTER = 'tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn'
 
 running = True
 
@@ -26,8 +27,7 @@ def shutdown(signum, frame):
     print("[LiveCapture] Shutting down capture engine...", flush=True)
     sys.exit(0)
 
-signal.signal(signal.SIGTERM, shutdown)
-signal.signal(signal.SIGINT, shutdown)
+
 
 def send_alert_to_radar(event: dict):
     """POST captured network event directly to RADAR backend live ingestion."""
@@ -105,14 +105,16 @@ def parse_tcpdump_line(line: str) -> dict | None:
 
 def run_tcpdump_capture():
     """Run tcpdump process if available on the system."""
+    proc = None
     try:
         proc = subprocess.Popen(
-            ['tcpdump', '-l', '-n', '-q', PORTS_FILTER],
+            ['tcpdump', '-l', '-nn', '-q', '-Q', 'in',
+             *(['-i', 'any'] if sys.platform.startswith('linux') else []), PORTS_FILTER],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True
         )
-        print(f"[LiveCapture] tcpdump capture active on ports: {PORTS_FILTER}", flush=True)
+        print(f"[LiveCapture] Starting tcpdump with filter: {PORTS_FILTER}", flush=True)
         for line in proc.stdout:
             if not running:
                 proc.terminate()
@@ -120,12 +122,20 @@ def run_tcpdump_capture():
             ev = parse_tcpdump_line(line)
             if ev:
                 send_alert_to_radar(ev)
-        return True
+        status = proc.wait()
+        if status:
+            print(f"[LiveCapture] tcpdump exited with status {status}", flush=True)
+        return status == 0
     except Exception as e:
         print(f"[LiveCapture] tcpdump failed: {e}", flush=True)
         return False
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            proc.wait()
 
-def run_socket_capture():
+
+def run_socket_capture(check_only=False):
     """Fallback Python socket capture listener if tcpdump is not installed or on Windows."""
     print("[LiveCapture] Starting Python multi-port live socket listener...", flush=True)
     listen_ports = [22, 80, 443, 445, 3389, 8080]
@@ -141,21 +151,32 @@ def run_socket_capture():
         local_ip = "0.0.0.0"
 
     for port in listen_ports:
+        sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if sys.platform == "win32":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             sock.settimeout(0.2)
             sock.bind((local_ip, port))
             sock.listen(5)
             bound_sockets.append((sock, port))
-        except Exception:
-            pass
+            print(f"[LiveCapture] {local_ip}:{port} available", flush=True)
+        except OSError as exc:
+            if sock:
+                sock.close()
+            print(f"[LiveCapture] {local_ip}:{port} unavailable ({exc.errno})", flush=True)
 
-    print(f"[LiveCapture] Listening on IP {local_ip} across {len(bound_sockets)} security ports...", flush=True)
+    if check_only or not bound_sockets:
+        for sock, _ in bound_sockets:
+            sock.close()
+        return
+    listeners = dict(bound_sockets)
     scan_counts = {}
 
     while running:
-        for sock, port in bound_sockets:
+        ready, _, _ = select.select(list(listeners), [], [], 0.5)
+        for sock in ready:
+            port = listeners[sock]
             try:
                 conn, addr = sock.accept()
                 src_ip = addr[0]
@@ -179,6 +200,10 @@ def run_socket_capture():
                     'dst_ip': local_ip,
                     'src_port': src_port,
                     'dst_port': port,
+                    'protocol': 'TCP',
+                    'layer': 'network',
+                    'capture_mode': 'socket_listener',
+                    'burst_5s_hits': len(scan_counts[src_ip]),
                     'event_type': event_type,
                     'severity': severity,
                     'technique_id': technique,
@@ -190,9 +215,14 @@ def run_socket_capture():
                 pass
             except Exception:
                 pass
-        time.sleep(0.05)
+
 
 if __name__ == '__main__':
+    if "--check-ports" in sys.argv:
+        run_socket_capture(check_only=True)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
     print("[LiveCapture] Initializing Live Network Capture Engine...", flush=True)
     if not run_tcpdump_capture():
         run_socket_capture()

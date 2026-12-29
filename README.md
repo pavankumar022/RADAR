@@ -231,8 +231,24 @@ Triggers **`SSH_BRUTE_FORCE (T1110)`** critical alerts and generates an Incident
 
 ## 📝 Changelog
 
+### v1.2.0 — Enriched Telegram Alerts & Telemetry
+- **Rich plain-text Telegram alerts** — Upgraded `backend/services/telegram_notifier.py` with alert summary, severity badge, full MITRE ATT&CK technique names & tactic IDs, network/service details, RFC1918-aware geolocation, sliding-window hit/port telemetry, redacted payload details (`[redacted]` for sensitive keys), recommended remediation actions, and direct `/incidents/<alert_id>` links.
+- **Socket listener telemetry** — `backend/live_capture.py` fallback listener now emits `protocol`, `layer`, `capture_mode`, and `burst_5s_hits` on captured events.
+
 ### v1.1.0 — Bug Fixes & Stability
 - **Fix: Generate Report no longer resets on new events** — The `Incidents` page `useEffect` previously depended on `state.alerts`, causing it to re-run (and call `setReport(null)`) every time a new WebSocket event arrived. Fixed by tracking initialised alert IDs via a `useRef` so the effect only fires on actual URL navigation, not on incoming events. A second lightweight effect keeps the selected alert data fresh without touching report or playbook state.
+
+---
+
+## 📲 Telegram Alerts
+
+RADAR supports real-time alerts via the Telegram Bot API with enriched incident details (MITRE ATT&CK mapping, network/service labels, RFC1918-aware geolocation, sliding-window counters, redacted payload fields, recommended actions, and direct incident links).
+
+1. Set `TELEGRAM_BOT_TOKEN` in `radar/.env`, then send `/start` privately to your bot.
+2. Run `.\.venv\Scripts\python.exe -m backend.telegram_setup` from `radar/` to discover your numeric `TELEGRAM_CHAT_ID`, add it to `.env`, and restart the backend.
+3. Verify delivery with `POST http://127.0.0.1:8080/api/notify/test`.
+
+See [radar/README.md](radar/README.md#telegram-alerts-on-windows) for threshold configuration, capture limits, and full alert format examples.
 
 ---
 

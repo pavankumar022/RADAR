@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from backend import database as db
 from backend.services import geolocation
 from backend.routers.alerts import broadcast_event
+from backend.services.telegram_notifier import notifier
 from backend.state import app_state
 
 log = logging.getLogger(__name__)
@@ -54,8 +55,6 @@ async def start_live_capture():
         # Launch live_capture.py as subprocess using current python interpreter
         _live_capture_process = _subprocess.Popen(
             [_sys.executable, live_script],
-            stdout=_subprocess.PIPE,
-            stderr=_subprocess.PIPE,
             cwd=backend_dir
         )
 
@@ -66,7 +65,7 @@ async def start_live_capture():
         return {
             "status": "started",
             "pid": _live_capture_process.pid,
-            "message": "Live network capture active. Monitoring ports 22, 80, 443, 3389, 8080, 445"
+            "message": "Capture started. See backend console for capture mode and available ports."
         }
     except Exception as e:
         log.error(f"Failed to launch live capture process: {e}")
@@ -219,6 +218,7 @@ async def ingest_live_alert(request: Request):
 
         await db.insert_event(event)
         await broadcast_event(event)
+        await notifier.submit(event)
         last_event_id = event["id"]
 
     return {"status": "accepted", "events_processed": len(items), "last_event_id": last_event_id}

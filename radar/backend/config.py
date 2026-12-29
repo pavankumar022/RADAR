@@ -3,6 +3,7 @@ RADAR — Application Configuration
 Loads all settings from environment variables via .env file.
 No hardcoded credentials anywhere in this file.
 """
+from pydantic import PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Literal
 
@@ -18,6 +19,16 @@ class Settings(BaseSettings):
     # API Keys
     gemini_api_key: str = ""
     anthropic_api_key: str = ""
+
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_chat_id: str = ""
+    telegram_window_seconds: PositiveInt = 60
+    telegram_scan_ports: PositiveInt = 4
+    telegram_brute_connections: PositiveInt = 5
+    telegram_web_connections: PositiveInt = 100
+    telegram_min_severity: Literal["info", "warning", "critical"] = "critical"
+    telegram_cooldown_seconds: PositiveInt = 300
+    telegram_per_minute: PositiveInt = 10
 
     # Geolocation
     geo_provider: Literal["ipapi", "ipinfo"] = "ipapi"

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from backend import database as db
 from backend.services import geolocation
 from backend.routers.alerts import broadcast_event
+from backend.services.telegram_notifier import notifier
 from backend.state import app_state
 
 log = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ async def _enrich_and_store(event: dict, broadcast: bool = True) -> None:
     await db.insert_event(event)
     if broadcast:
         await broadcast_event(event)
+        await notifier.submit(event)
 
 
 # ─── Archive ───────────────────────────────────────────────────────────────────
