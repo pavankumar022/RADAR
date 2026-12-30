@@ -175,7 +175,7 @@ It is **not** your `@username` or phone number. Bots also cannot message you fir
 
 2. **Add the token to `radar\.env`:**
    ```env
-   TELEGRAM_BOT_TOKEN=1234567890:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+   TELEGRAM_BOT_TOKEN= HTTP API Telegram
    ```
    No quotes, no extra spaces. Save the file.
 
